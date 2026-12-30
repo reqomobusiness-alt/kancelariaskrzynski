@@ -187,82 +187,6 @@ var ROOT = document.currentScript.src.replace(/assets\/js\/app\.js.*$/, "");
   } else {
     loadTools(existing);
   }
-
-  var form = document.querySelector("form.form");
-  if (form) {
-    var ts = form.querySelector("input[name=ts]");
-    if (ts) ts.value = String(Date.now());
-    var status = form.querySelector(".form-status");
-
-    function clearErrors() {
-      form.querySelectorAll(".err").forEach(function (n) {
-        n.remove();
-      });
-      form.querySelectorAll("[aria-invalid]").forEach(function (n) {
-        n.removeAttribute("aria-invalid");
-        n.removeAttribute("aria-describedby");
-      });
-    }
-
-    function fieldError(input, msg) {
-      var id = input.id + "-err";
-      var p = document.createElement("span");
-      p.className = "err";
-      p.id = id;
-      p.textContent = msg;
-      input.setAttribute("aria-invalid", "true");
-      input.setAttribute("aria-describedby", id);
-      input.parentNode.appendChild(p);
-    }
-
-    function validate() {
-      clearErrors();
-      var first = null;
-      function bad(el, msg) {
-        fieldError(el, msg);
-        if (!first) first = el;
-      }
-      var name = form.elements.name;
-      var email = form.elements.email;
-      var msg = form.elements.message;
-      var consent = form.elements.consent;
-      if (name.value.trim().length < 2) bad(name, "Podaj imię i nazwisko.");
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim())) bad(email, "Podaj poprawny adres e-mail.");
-      if (msg.value.trim().length < 10) bad(msg, "Opisz sprawę w co najmniej 10 znakach.");
-      if (!consent.checked) bad(consent, "Zaznacz zgodę, aby wysłać formularz.");
-      if (first) first.focus();
-      return !first;
-    }
-
-    form.addEventListener("submit", function (e) {
-      e.preventDefault();
-      if (!validate()) return;
-      var btn = form.querySelector("button[type=submit]");
-      btn.disabled = true;
-      status.className = "form-status";
-      status.textContent = "Wysyłanie…";
-      fetch(form.action, { method: "POST", body: new FormData(form), headers: { Accept: "application/json" } })
-        .then(function (r) {
-          return r.json().then(function (j) {
-            return { ok: r.ok, j: j };
-          });
-        })
-        .then(function (res) {
-          if (res.ok && res.j.ok) {
-            window.location.href = ROOT + "dziekujemy/index.html";
-            return;
-          }
-          status.className = "form-status bad";
-          status.textContent = res.j.error || "Nie udało się wysłać wiadomości. Napisz bezpośrednio na adres e-mail kancelarii.";
-          btn.disabled = false;
-        })
-        .catch(function () {
-          status.className = "form-status bad";
-          status.textContent = "Nie udało się wysłać wiadomości. Napisz bezpośrednio na adres e-mail kancelarii.";
-          btn.disabled = false;
-        });
-    });
-  }
 })();
 
 (function () {
@@ -369,73 +293,106 @@ var ROOT = document.currentScript.src.replace(/assets\/js\/app\.js.*$/, "");
 })();
 
 (function () {
-  var form = document.querySelector("form.form");
-  if (!form) return;
-  var steps = form.querySelectorAll(".step");
-  var marks = form.querySelectorAll(".form-progress li");
-  var current = 0;
-  form.classList.add("stepped");
+  var TYPES = /\.(pdf|docx?|png|jpe?g)$/i;
+  var MAX_FILES = 5;
+  var MAX_BYTES = 15 * 1024 * 1024;
+  var FAIL = "Nie udało się wysłać wiadomości. Napisz bezpośrednio na adres email kancelarii.";
 
-  function show(index, focus) {
-    current = index;
-    steps.forEach(function (step, i) {
-      step.classList.toggle("active", i === index);
-    });
-    marks.forEach(function (mark, i) {
-      mark.classList.toggle("done", i <= index);
-    });
-    if (focus) {
-      var target = steps[index].querySelector("textarea, input:checked, input");
-      if (target) target.focus({ preventScroll: true });
-    }
-  }
+  function setup(form) {
+    var status = form.querySelector(".form-status");
+    var button = form.querySelector(".form-send");
+    form.elements.ts.value = String(Date.now());
 
-  function messageOk() {
-    var msg = form.elements.message;
-    var old = msg.parentNode.querySelector(".err");
-    if (old) old.remove();
-    var ok = msg.value.trim().length >= 10;
-    msg.setAttribute("aria-invalid", ok ? "false" : "true");
-    if (!ok) {
-      var err = document.createElement("span");
-      err.className = "err";
-      err.textContent = "Opisz sprawę w co najmniej 10 znakach.";
-      msg.parentNode.appendChild(err);
-      msg.focus();
-    }
-    return ok;
-  }
-
-  function next() {
-    if (current === 1 && !messageOk()) return;
-    show(Math.min(current + 1, steps.length - 1), true);
-  }
-
-  form.addEventListener("click", function (e) {
-    if (e.target.closest(".btn-next")) next();
-    if (e.target.closest(".btn-back")) show(current - 1, true);
-    if (e.target.matches(".chip input") && e.detail > 0) next();
-  });
-
-  form.addEventListener("submit", function (e) {
-    if (current < steps.length - 1) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      next();
-    }
-  }, true);
-
-  document.querySelectorAll("[data-topic]").forEach(function (link) {
-    link.addEventListener("click", function () {
-      var topic = link.getAttribute("data-topic");
-      form.querySelectorAll(".chip input").forEach(function (input) {
-        input.checked = input.value === topic;
+    function check() {
+      form.querySelectorAll(".err").forEach(function (n) {
+        n.remove();
       });
-      show(1, false);
+      form.querySelectorAll("[aria-invalid]").forEach(function (n) {
+        n.removeAttribute("aria-invalid");
+      });
+      var first = null;
+      function bad(input, text) {
+        var p = document.createElement("span");
+        p.className = "err";
+        p.id = input.id + "-err";
+        p.textContent = text;
+        input.setAttribute("aria-invalid", "true");
+        input.parentNode.appendChild(p);
+        if (!first) first = input;
+      }
+      var f = form.elements;
+      if (f.name.value.trim().length < 2) bad(f.name, "Podaj imię i nazwisko.");
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email.value.trim())) bad(f.email, "Podaj poprawny adres email.");
+      if (f.message.value.trim().length < 10) bad(f.message, "Opisz sprawę w co najmniej 10 znakach.");
+      var input = form.querySelector("input[type=file]");
+      var files = Array.prototype.slice.call(input.files);
+      var size = files.reduce(function (sum, x) {
+        return sum + x.size;
+      }, 0);
+      if (files.length > MAX_FILES) bad(input, "Możesz dołączyć najwyżej 5 plików.");
+      else if (files.some(function (x) { return !TYPES.test(x.name); })) bad(input, "Dozwolone są pliki PDF, DOC, DOCX, PNG i JPG.");
+      else if (size > MAX_BYTES) bad(input, "Załączniki są za duże. Łącznie mogą mieć do 15 MB.");
+      if (!f.consent.checked) bad(f.consent, "Zaznacz zgodę, aby wysłać formularz.");
+      if (first) first.focus();
+      return !first;
+    }
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      status.className = "form-status";
+      status.textContent = "";
+      if (!check()) return;
+      if (form.hasAttribute("data-demo")) {
+        status.textContent = form.getAttribute("data-demo");
+        return;
+      }
+      button.disabled = true;
+      status.textContent = "Wysyłanie…";
+      fetch(form.action, { method: "POST", body: new FormData(form), headers: { Accept: "application/json" } })
+        .then(function (r) {
+          return r.json().then(function (j) {
+            if (r.ok && j.ok) {
+              window.location.href = ROOT + "dziekujemy/index.html";
+              return;
+            }
+            throw new Error(j.error || FAIL);
+          });
+        })
+        .catch(function (err) {
+          status.className = "form-status bad";
+          status.textContent = err instanceof TypeError || err instanceof SyntaxError ? FAIL : err.message;
+          button.disabled = false;
+        });
+    });
+  }
+
+  document.querySelectorAll("form.form").forEach(setup);
+
+  var topics = document.querySelectorAll(".topic");
+  if (!topics.length) return;
+  var panels = document.querySelectorAll(".panel");
+
+  function open(id, move) {
+    panels.forEach(function (p) {
+      p.hidden = p.id !== id;
+    });
+    topics.forEach(function (a) {
+      if (a.hash === "#" + id) a.setAttribute("aria-current", "true");
+      else a.removeAttribute("aria-current");
+    });
+    var panel = document.getElementById(id);
+    if (!panel || !move) return;
+    panel.querySelector("h2").focus({ preventScroll: true });
+    panel.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+  }
+
+  topics.forEach(function (a) {
+    a.addEventListener("click", function (e) {
+      e.preventDefault();
+      open(a.hash.slice(1), true);
     });
   });
-
-  show(form.querySelector(".chip input:checked") ? 1 : 0, false);
+  open(window.location.hash.slice(1), false);
 })();
 
 (function () {
@@ -463,14 +420,4 @@ var ROOT = document.currentScript.src.replace(/assets\/js\/app\.js.*$/, "");
 
   slides[1].loading = "eager";
   window.setInterval(next, 10000);
-})();
-
-(function () {
-  var form = document.querySelector("form[data-demo]");
-  if (!form) return;
-  var button = form.querySelector("#f-send");
-  var status = form.querySelector(".form-status");
-  button.addEventListener("click", function () {
-    if (status) status.textContent = "Formularz jest na razie nieaktywny. Napisz na sekretariat@kancelariaskrzynski.pl.";
-  });
 })();
